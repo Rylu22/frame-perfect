@@ -33,7 +33,7 @@ export default async function RecordFeedPage({
 
   const { data: list } = await supabase
     .from("lists")
-    .select("id, name, points_mode")
+    .select("id, name, points_mode, target_size")
     .eq("id", id)
     .single();
 
@@ -82,6 +82,7 @@ export default async function RecordFeedPage({
           listName={list.name}
           pointsMode={list.points_mode === "rank" ? "rank" : "level"}
           levelCount={levelCount ?? 0}
+          targetSize={list.target_size}
           records={records}
         />
       </div>

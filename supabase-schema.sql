@@ -1493,3 +1493,157 @@ as $$
   ) combined
   order by sort_order, ord;
 $$;
+
+-- ============================================================
+-- FIX: PUSHING A LEVEL TO LEGACY FAILED WITH AN RLS VIOLATION
+-- add_level ran as SECURITY INVOKER, so its archive step's inserts into
+-- legacy_levels / legacy_victors ran as the calling editor — and those
+-- tables only have SELECT policies (on purpose: clients must never write
+-- them directly). Result: "new row violates row-level security policy
+-- for table legacy_levels" whenever an add overflowed target_size.
+--
+-- Fix: add_level becomes SECURITY DEFINER with an explicit owner/editor
+-- check up front (since RLS no longer gates it).
+--
+-- Also: positions are now validated instead of silently clamped. A level
+-- can only be placed at 1..min(level count + 1, target_size) when added,
+-- or 1..min(level count, target_size) when edited — never outside the
+-- list's range.
+-- ============================================================
+create or replace function public.add_level(
+  p_list_id uuid,
+  p_position int,
+  p_name text,
+  p_difficulty text,
+  p_verifier_id uuid,
+  p_publisher text,
+  p_points numeric,
+  p_image_url text,
+  p_description text default ''
+) returns levels
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_count int;
+  v_target_size int;
+  v_max_pos int;
+  v_pos int;
+  v_new_level levels;
+  v_pushed_id uuid;
+begin
+  if auth.uid() is null or not public.is_list_owner_or_editor(p_list_id, auth.uid()) then
+    raise exception 'only the list owner or an editor can add levels';
+  end if;
+
+  select target_size into v_target_size from lists where id = p_list_id for update;
+  if v_target_size is null then
+    raise exception 'list not found';
+  end if;
+
+  select count(*) into v_count from levels where list_id = p_list_id;
+  v_max_pos := least(v_count + 1, v_target_size);
+  v_pos := coalesce(p_position, v_max_pos);
+
+  if v_pos < 1 or v_pos > v_max_pos then
+    raise exception 'position must be between 1 and %', v_max_pos;
+  end if;
+
+  update levels set position = position + 100000
+    where list_id = p_list_id and position >= v_pos;
+  update levels set position = position - 100000 + 1
+    where list_id = p_list_id and position >= 100000;
+
+  insert into levels (list_id, name, difficulty, verifier_id, publisher, points, position, image_url, best_rank, description)
+  values (p_list_id, p_name, p_difficulty, p_verifier_id, p_publisher, p_points, v_pos, p_image_url, v_pos, coalesce(p_description, ''))
+  returning * into v_new_level;
+
+  -- Archive everything past target_size (normally exactly one level).
+  for v_pushed_id in
+    select id from levels where list_id = p_list_id and position > v_target_size order by position
+  loop
+    insert into legacy_levels (id, list_id, name, difficulty, verifier_id, publisher, points, best_rank, pushed_off_by, verifier_record_id)
+    select id, list_id, name, difficulty, verifier_id, publisher, points, best_rank, p_name, verifier_record_id
+    from levels where id = v_pushed_id;
+
+    insert into legacy_victors (legacy_level_id, user_id, record_id)
+    select level_id, user_id, record_id from level_victors where level_id = v_pushed_id;
+
+    delete from levels where id = v_pushed_id;
+  end loop;
+
+  return v_new_level;
+end;
+$$;
+
+create or replace function public.update_level(
+  p_level_id uuid,
+  p_position int,
+  p_name text,
+  p_difficulty text,
+  p_verifier_id uuid,
+  p_publisher text,
+  p_points numeric,
+  p_image_url text,
+  p_description text default ''
+) returns levels
+language plpgsql
+security invoker
+as $$
+declare
+  v_list_id uuid;
+  v_old_pos int;
+  v_count int;
+  v_target_size int;
+  v_max_pos int;
+  v_pos int;
+  v_updated levels;
+begin
+  select list_id, position into v_list_id, v_old_pos from levels where id = p_level_id;
+  if v_list_id is null then
+    raise exception 'level not found';
+  end if;
+
+  select target_size into v_target_size from lists where id = v_list_id;
+  select count(*) into v_count from levels where list_id = v_list_id;
+  v_max_pos := least(v_count, v_target_size);
+  v_pos := coalesce(p_position, v_old_pos);
+
+  if v_pos < 1 or v_pos > v_max_pos then
+    raise exception 'position must be between 1 and %', v_max_pos;
+  end if;
+
+  if v_pos <> v_old_pos then
+    update levels set position = -1 where id = p_level_id;
+
+    if v_pos < v_old_pos then
+      update levels set position = position + 100000
+        where list_id = v_list_id and position >= v_pos and position < v_old_pos;
+      update levels set position = position - 100000 + 1
+        where list_id = v_list_id and position >= 100000;
+    else
+      update levels set position = position + 100000
+        where list_id = v_list_id and position > v_old_pos and position <= v_pos;
+      update levels set position = position - 100000 - 1
+        where list_id = v_list_id and position >= 100000;
+    end if;
+  end if;
+
+  update levels
+    set name = p_name,
+        difficulty = p_difficulty,
+        verifier_id = p_verifier_id,
+        publisher = p_publisher,
+        points = p_points,
+        position = v_pos,
+        image_url = p_image_url,
+        description = coalesce(p_description, ''),
+        best_rank = least(best_rank, v_pos),
+        verifier_record_id = case when verifier_id is distinct from p_verifier_id then null else verifier_record_id end
+    where id = p_level_id
+    returning * into v_updated;
+
+  return v_updated;
+end;
+$$;

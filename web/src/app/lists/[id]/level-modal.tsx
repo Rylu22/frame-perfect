@@ -20,6 +20,7 @@ export default function LevelModal({
   listId,
   pointsMode,
   defaultPosition,
+  maxPosition,
   editingLevel,
   prefill,
 }: {
@@ -28,6 +29,9 @@ export default function LevelModal({
   listId: string;
   pointsMode: "level" | "rank";
   defaultPosition: number;
+  // Highest position the level may take: the list's last slot, never past
+  // its target size.
+  maxPosition: number;
   editingLevel: EditingLevel | null;
   prefill?: LevelPrefill;
 }) {
@@ -63,6 +67,11 @@ export default function LevelModal({
     }
     if (!difficulty) {
       setError("Choose a difficulty.");
+      return;
+    }
+
+    if (!Number.isInteger(position) || position < 1 || position > maxPosition) {
+      setError(`Position must be between 1 and ${maxPosition}.`);
       return;
     }
 
@@ -189,6 +198,7 @@ export default function LevelModal({
               type="number"
               id="lvPosition"
               min={1}
+              max={maxPosition}
               value={position}
               onChange={(e) => setPosition(parseInt(e.target.value, 10) || 1)}
             />

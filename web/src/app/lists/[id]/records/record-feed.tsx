@@ -24,12 +24,14 @@ export default function RecordFeed({
   listName,
   pointsMode,
   levelCount,
+  targetSize,
   records,
 }: {
   listId: string;
   listName: string;
   pointsMode: "level" | "rank";
   levelCount: number;
+  targetSize: number;
   records: FeedRecord[];
 }) {
   const router = useRouter();
@@ -129,7 +131,8 @@ export default function RecordFeed({
           }}
           listId={listId}
           pointsMode={pointsMode}
-          defaultPosition={levelCount + 1}
+          defaultPosition={Math.min(levelCount + 1, targetSize)}
+          maxPosition={Math.min(levelCount + 1, targetSize)}
           editingLevel={null}
           prefill={{
             name: fulfilling.level_name ?? "",

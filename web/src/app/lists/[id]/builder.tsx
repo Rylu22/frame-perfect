@@ -175,7 +175,12 @@ export default function Builder({
           onSaved={handleSaved}
           listId={listId}
           pointsMode={pointsMode}
-          defaultPosition={orderedLevels.length + 1}
+          defaultPosition={Math.min(orderedLevels.length + 1, targetSize)}
+          maxPosition={
+            editingLevel
+              ? Math.min(orderedLevels.length, targetSize)
+              : Math.min(orderedLevels.length + 1, targetSize)
+          }
           editingLevel={editingLevel}
         />
       )}
