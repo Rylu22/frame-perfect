@@ -1647,3 +1647,37 @@ begin
   return v_updated;
 end;
 $$;
+
+-- ============================================================
+-- FIX: REMOVING A LEVEL FAILED WHEN IT HAD RECORDS
+-- records.level_id referenced levels with no ON DELETE action, so
+-- deleting a level that had any records (pushing it to legacy or a manual
+-- delete) failed with "violates foreign key constraint
+-- records_level_id_fkey".
+--
+-- Fix: before a level is deleted, copy its name into records.level_name
+-- so the record feed still shows it, then let the FK set level_id to null.
+-- ============================================================
+create or replace function public.preserve_record_level_name()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update records
+    set level_name = coalesce(level_name, old.name)
+    where level_id = old.id;
+  return old;
+end;
+$$;
+
+drop trigger if exists levels_preserve_record_level_name on levels;
+create trigger levels_preserve_record_level_name
+  before delete on levels
+  for each row execute function public.preserve_record_level_name();
+
+alter table records drop constraint if exists records_level_id_fkey;
+alter table records
+  add constraint records_level_id_fkey
+  foreign key (level_id) references levels(id) on delete set null;
